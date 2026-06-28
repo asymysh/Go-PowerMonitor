@@ -190,6 +190,7 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/discover", handleDiscover)
 	mux.HandleFunc("/api/ws", handleWS)
+	mux.HandleFunc("/metrics", handleMetrics)
 }
 
 func handleSensors(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +243,11 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 
 	engine.RemoveWSClient(conn)
 	conn.Close()
+}
+
+func handleMetrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.Write([]byte(engine.Metrics().Export()))
 }
 
 // --- Config ---

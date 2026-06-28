@@ -18,6 +18,7 @@ type Engine struct {
 	buffer     *ReadingBuffer
 	logger     *DualLogger
 	totalPower []string // sensor IDs that sum to total power
+	metrics    *MetricsExporter
 
 	wsMu      sync.RWMutex
 	wsClients map[*websocket.Conn]bool
@@ -35,7 +36,6 @@ type EngineConfig struct {
 
 // NewEngine creates a new collection engine.
 func NewEngine(cfg EngineConfig) *Engine {
-	// Upsert all sensors into DB and build sensorMap
 	sensorMap := make(map[string]int64, len(cfg.Sensors))
 	for _, s := range cfg.Sensors {
 		id, err := cfg.DB.UpsertSensor(s.Device, s.Name, s.Type, s.Unit, s.ID)
@@ -46,6 +46,11 @@ func NewEngine(cfg EngineConfig) *Engine {
 		sensorMap[s.ID] = id
 	}
 
+	metrics := NewMetricsExporter()
+	for _, s := range cfg.Sensors {
+		metrics.RegisterSensor(s.ID, s.Device, s.Name, s.Type, s.Unit)
+	}
+
 	return &Engine{
 		plugins:    cfg.ActivePlugins,
 		sensors:    cfg.Sensors,
@@ -54,6 +59,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		buffer:     cfg.Buffer,
 		logger:     cfg.Logger,
 		totalPower: cfg.TotalPower,
+		metrics:    metrics,
 		wsClients:  make(map[*websocket.Conn]bool),
 	}
 }
@@ -100,6 +106,7 @@ func (e *Engine) Run(stop <-chan struct{}) {
 			}
 
 			e.buffer.Add(ts, values)
+			e.metrics.Update(readingsMap)
 
 			// Compute total power
 			var totalPower float64
@@ -235,5 +242,8 @@ func (e *Engine) broadcast(ts int64, readings map[string]float64, totalPower flo
 // Buffer returns the engine's reading buffer (for API queries).
 func (e *Engine) Buffer() *ReadingBuffer { return e.buffer }
 
-// DB returns the engine's database (for API queries).
+// GetDB returns the engine's database (for API queries).
 func (e *Engine) GetDB() *DB { return e.db }
+
+// Metrics returns the Prometheus metrics exporter.
+func (e *Engine) Metrics() *MetricsExporter { return e.metrics }
