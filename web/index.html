@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GoPowerMon</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <h1>⚡ GoPowerMon</h1>
+        <div class="header-right">
+            <span id="total-power" class="total-power">-- W</span>
+            <button id="btn-edit" class="btn btn-edit">✏️ Edit</button>
+            <button id="btn-setup" class="btn btn-setup">⚙️ Setup</button>
+        </div>
+    </header>
+
+    <main id="dashboard" class="dashboard"></main>
+
+    <!-- Tile Editor Modal -->
+    <div id="tile-editor" class="modal hidden">
+        <div class="modal-content">
+            <h2>Edit Tile</h2>
+            <label>Title <input type="text" id="edit-title"></label>
+            <label>Type
+                <select id="edit-type">
+                    <option value="gauge">Gauge</option>
+                    <option value="stat-card">Stat Card</option>
+                    <option value="multi-line">Multi-Line Chart</option>
+                    <option value="history">History</option>
+                    <option value="cost-summary">Cost Summary</option>
+                </select>
+            </label>
+            <label>Sensors</label>
+            <div id="edit-sensors" class="sensor-checkboxes"></div>
+            <div class="modal-actions">
+                <button id="edit-save" class="btn btn-primary">Save</button>
+                <button id="edit-delete" class="btn btn-danger">Delete</button>
+                <button id="edit-cancel" class="btn">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add Tile Button (visible in edit mode) -->
+    <button id="btn-add-tile" class="btn-add-tile hidden">+ Add Tile</button>
+
+    <script src="app.js"></script>
+</body>
+</html>
