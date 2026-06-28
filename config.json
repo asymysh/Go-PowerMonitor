@@ -1,0 +1,11 @@
+{
+  "lhm_endpoint": "http://localhost:8085",
+  "listen_addr": "localhost:11100",
+  "electricity_rate": 10.0,
+  "currency": "₹",
+  "data_dir": "./data",
+  "retention": {
+    "raw_hours": 48,
+    "minute_days": 30
+  }
+}
