@@ -1,0 +1,21 @@
+# Compiled binaries
+*.exe
+*.exe~
+*.dll
+GoPowerMon
+
+# Runtime data: SQLite database (+ WAL/SHM) and logs
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Go
+/vendor/
+*.test
+*.out
+
+# OS / editor
+.DS_Store
+Thumbs.db

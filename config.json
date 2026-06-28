@@ -1,0 +1,11 @@
+{
+  "listen_addr": "localhost:11100",
+  "electricity_rate": 10.0,
+  "currency": "₹",
+  "data_dir": "./data",
+  "smartctl_path": "/usr/local/bin/smartctl",
+  "retention": {
+    "raw_hours": 48,
+    "minute_days": 30
+  }
+}
