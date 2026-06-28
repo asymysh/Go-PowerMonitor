@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GoPowerMon — Setup</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        .setup-container {
+            max-width: 700px;
+            margin: 40px auto;
+            padding: 0 24px;
+        }
+        .setup-header {
+            text-align: center;
+            margin-bottom: 32px;
+        }
+        .setup-header h1 { font-size: 1.8rem; margin-bottom: 8px; }
+        .setup-header p { color: var(--text-dim); }
+
+        .step { display: none; }
+        .step.active { display: block; }
+
+        .step-indicator {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            margin-bottom: 32px;
+        }
+        .step-dot {
+            width: 10px; height: 10px;
+            border-radius: 50%;
+            background: var(--border);
+            transition: background 0.2s;
+        }
+        .step-dot.active { background: var(--accent); }
+        .step-dot.done { background: var(--success); }
+
+        .plugin-group {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .plugin-group-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: var(--accent);
+        }
+        .sensor-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+        }
+        .sensor-row:last-child { border-bottom: none; }
+        .sensor-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+        .sensor-info { flex: 1; }
+        .sensor-name { font-size: 0.9rem; }
+        .sensor-device { font-size: 0.75rem; color: var(--text-dim); }
+        .sensor-badge {
+            font-size: 0.7rem;
+            padding: 2px 8px;
+            border-radius: 4px;
+            background: var(--accent-glow);
+            color: var(--accent);
+        }
+
+        .power-formula-section {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 20px;
+            margin-bottom: 16px;
+        }
+        .power-formula-section h3 { font-size: 1rem; margin-bottom: 8px; }
+        .power-formula-section p { font-size: 0.85rem; color: var(--text-dim); margin-bottom: 16px; }
+        .power-sensor-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 0;
+        }
+        .power-sensor-option input[type="checkbox"] { accent-color: var(--success); }
+
+        .preview-tiles {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            margin-top: 16px;
+        }
+        .preview-tile {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px;
+            text-align: center;
+        }
+        .preview-tile-title { font-size: 0.75rem; color: var(--text-dim); }
+        .preview-tile-type { font-size: 0.85rem; margin-top: 4px; }
+
+        .step-actions {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 24px;
+        }
+        .btn-large {
+            padding: 12px 28px;
+            font-size: 1rem;
+            border-radius: 8px;
+        }
+
+        .summary-item {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+            font-size: 0.9rem;
+        }
+        .summary-item:last-child { border-bottom: none; }
+        .summary-value { color: var(--accent); font-weight: 600; }
+    </style>
+</head>
+<body>
+    <div class="setup-container">
+        <div class="setup-header">
+            <h1>⚡ GoPowerMon Setup</h1>
+            <p>Configure your power monitoring dashboard</p>
+        </div>
+
+        <div class="step-indicator">
+            <div class="step-dot active" data-step="0"></div>
+            <div class="step-dot" data-step="1"></div>
+            <div class="step-dot" data-step="2"></div>
+        </div>
+
+        <!-- Step 1: Sensor Selection -->
+        <div class="step active" id="step-0">
+            <h2>Select Sensors</h2>
+            <p style="color:var(--text-dim); margin-bottom:16px;">Choose which sensors to monitor. Detected from your system:</p>
+            <div id="sensor-list"></div>
+            <div class="step-actions">
+                <span></span>
+                <button class="btn btn-primary btn-large" onclick="nextStep()">Next →</button>
+            </div>
+        </div>
+
+        <!-- Step 2: Total Power Formula -->
+        <div class="step" id="step-1">
+            <h2>Total Power Formula</h2>
+            <div class="power-formula-section">
+                <h3>Which sensors represent your system's total power draw?</h3>
+                <p>Select the sensor(s) whose values sum to your wall power. On some systems, a single GPU sensor reports the full system draw. On others, you need CPU + GPU + peripherals.</p>
+                <div id="power-sensor-list"></div>
+            </div>
+            <div class="step-actions">
+                <button class="btn btn-large" onclick="prevStep()">← Back</button>
+                <button class="btn btn-primary btn-large" onclick="nextStep()">Next →</button>
+            </div>
+        </div>
+
+        <!-- Step 3: Review & Finish -->
+        <div class="step" id="step-2">
+            <h2>Review & Launch</h2>
+            <div class="power-formula-section">
+                <h3>Summary</h3>
+                <div id="summary-content"></div>
+            </div>
+            <h3 style="margin-top:20px; margin-bottom:12px;">Default Dashboard</h3>
+            <p style="color:var(--text-dim); margin-bottom:12px; font-size:0.85rem;">You'll get these tiles to start. You can customize everything later via the Edit button.</p>
+            <div class="preview-tiles" id="preview-tiles"></div>
+            <div class="step-actions">
+                <button class="btn btn-large" onclick="prevStep()">← Back</button>
+                <button class="btn btn-primary btn-large" onclick="finishSetup()">🚀 Launch Dashboard</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="setup.js"></script>
+</body>
+</html>

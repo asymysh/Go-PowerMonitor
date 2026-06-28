@@ -19,6 +19,9 @@
         connectWS();
         setupEditMode();
         setupTileEditor();
+        document.getElementById('btn-setup').addEventListener('click', () => {
+            window.location.href = '/web/setup.html';
+        });
     }
 
     // --- Fetch helpers ---
