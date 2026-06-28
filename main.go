@@ -8,10 +8,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"gopowermon/core"
 	"gopowermon/plugin"
 )
 
@@ -29,8 +33,8 @@ type DashboardConfig struct {
 type Tile struct {
 	ID       string   `json:"id"`
 	Title    string   `json:"title"`
-	Type     string   `json:"type"`     // gauge, stat-card, multi-line, history, cost-summary
-	Sensors  []string `json:"sensors"`  // sensor IDs bound to this tile
+	Type     string   `json:"type"`
+	Sensors  []string `json:"sensors"`
 	Position TilePos  `json:"position"`
 }
 
@@ -43,20 +47,135 @@ type TilePos struct {
 }
 
 var (
-	config   DashboardConfig
-	configMu sync.RWMutex
+	dashConfig DashboardConfig
+	configMu   sync.RWMutex
 
 	wsUpgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
-	wsClients  = make(map[*websocket.Conn]bool)
-	wsMu       sync.RWMutex
+
+	engine *core.Engine
 )
 
 func main() {
+	// 1. Load or init config
 	loadOrInitConfig()
 
-	mux := http.NewServeMux()
+	// 2. Resolve data directory
+	dataDir, _ := filepath.Abs("./data")
+	os.MkdirAll(dataDir, 0o755)
 
-	// Static files
+	// 3. Logger
+	logDir := filepath.Join(dataDir, "logs")
+	logger, err := core.NewDualLogger(logDir, 10*1024*1024)
+	if err != nil {
+		log.Fatalf("Failed to create logger: %v", err)
+	}
+	defer logger.Close()
+	logger.WriteStartupMarker()
+
+	// 4. Open DB
+	dbPath := filepath.Join(dataDir, "powermon.db")
+	db, err := core.NewDB(dbPath)
+	if err != nil {
+		logger.Fatal("Open database: %v", err)
+	}
+	defer db.Close()
+	logger.Info("Database opened: %s", dbPath)
+
+	// 5. Buffer
+	buffer := core.NewReadingBuffer(2 * time.Hour)
+
+	// 6. Determine active plugins
+	configMu.RLock()
+	sensors := dashConfig.Sensors
+	totalPower := dashConfig.TotalPowerSensors
+	configMu.RUnlock()
+
+	activePlugins := resolvePlugins(sensors, logger)
+
+	// 7. Create engine
+	engine = core.NewEngine(core.EngineConfig{
+		ActivePlugins: activePlugins,
+		Sensors:       sensors,
+		TotalPower:    totalPower,
+		DB:            db,
+		Buffer:        buffer,
+		Logger:        logger,
+	})
+
+	// 8. HTTP server
+	mux := http.NewServeMux()
+	registerRoutes(mux)
+
+	addr := "localhost:11100"
+	go func() {
+		logger.Info("HTTP server listening on http://%s", addr)
+		if err := http.ListenAndServe(addr, mux); err != nil {
+			logger.Fatal("HTTP server: %v", err)
+		}
+	}()
+
+	// 9. Signal handling
+	stop := make(chan struct{})
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		<-sigCh
+		logger.Info("Shutting down...")
+		close(stop)
+	}()
+
+	logger.Info("GoPowerMon v2 running — %d sensors, %d plugins", len(sensors), len(activePlugins))
+
+	// 10. Run engine (blocks until stop)
+	engine.Run(stop)
+	logger.Info("Shutdown complete")
+}
+
+// resolvePlugins finds which registered plugins can serve the configured sensors.
+func resolvePlugins(sensors []plugin.Sensor, logger *core.DualLogger) map[string]plugin.Plugin {
+	active := make(map[string]plugin.Plugin)
+
+	allPlugins := plugin.All()
+	for name, p := range allPlugins {
+		if name == "fake" {
+			continue
+		}
+		if !p.Available() {
+			continue
+		}
+		discovered, err := p.Discover()
+		if err != nil || len(discovered) == 0 {
+			continue
+		}
+
+		discoveredIDs := make(map[string]bool, len(discovered))
+		for _, ds := range discovered {
+			discoveredIDs[ds.ID] = true
+		}
+
+		for _, s := range sensors {
+			if discoveredIDs[s.ID] {
+				active[name] = p
+				logger.Info("Plugin '%s' active — provides sensor '%s'", name, s.ID)
+				break
+			}
+		}
+	}
+
+	if len(active) == 0 {
+		if fakeP, ok := allPlugins["fake"]; ok {
+			active["fake"] = fakeP
+			logger.Info("No real plugins available — using fake data")
+		}
+	}
+
+	return active
+}
+
+// --- HTTP Routes ---
+
+func registerRoutes(mux *http.ServeMux) {
 	webSub, _ := fs.Sub(webFS, "web")
 	mux.Handle("/web/", http.StripPrefix("/web/", http.FileServer(http.FS(webSub))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -67,26 +186,16 @@ func main() {
 		http.NotFound(w, r)
 	})
 
-	// API
 	mux.HandleFunc("/api/sensors", handleSensors)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/discover", handleDiscover)
 	mux.HandleFunc("/api/ws", handleWS)
-
-	// Start fake data broadcast
-	go broadcastLoop()
-
-	addr := "localhost:11100"
-	log.Printf("GoPowerMon v2 demo — http://%s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
-		log.Fatal(err)
-	}
 }
 
 func handleSensors(w http.ResponseWriter, r *http.Request) {
 	configMu.RLock()
 	defer configMu.RUnlock()
-	writeJSON(w, config.Sensors)
+	writeJSON(w, dashConfig.Sensors)
 }
 
 func handleDiscover(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +208,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		configMu.RLock()
 		defer configMu.RUnlock()
-		writeJSON(w, config)
+		writeJSON(w, dashConfig)
 	case http.MethodPost:
 		var newCfg DashboardConfig
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
@@ -107,7 +216,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		configMu.Lock()
-		config = newCfg
+		dashConfig = newCfg
 		configMu.Unlock()
 		saveConfig()
 		writeJSON(w, map[string]string{"status": "ok"})
@@ -122,9 +231,8 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("WS upgrade error: %v", err)
 		return
 	}
-	wsMu.Lock()
-	wsClients[conn] = true
-	wsMu.Unlock()
+
+	engine.AddWSClient(conn)
 
 	for {
 		if _, _, err := conn.ReadMessage(); err != nil {
@@ -132,115 +240,188 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	wsMu.Lock()
-	delete(wsClients, conn)
-	wsMu.Unlock()
+	engine.RemoveWSClient(conn)
 	conn.Close()
 }
 
-func broadcastLoop() {
-	fakePlugin, _ := plugin.Get("fake")
-	sensors, _ := fakePlugin.Discover()
-
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		readings, err := fakePlugin.Collect(sensors)
-		if err != nil {
-			continue
-		}
-
-		// Build payload
-		configMu.RLock()
-		totalPowerSensors := config.TotalPowerSensors
-		configMu.RUnlock()
-
-		readingsMap := make(map[string]float64, len(readings))
-		var totalPower float64
-		for _, r := range readings {
-			readingsMap[r.SensorID] = r.Value
-			for _, tps := range totalPowerSensors {
-				if r.SensorID == tps {
-					totalPower += r.Value
-				}
-			}
-		}
-
-		msg, _ := json.Marshal(map[string]interface{}{
-			"ts":          time.Now().Unix(),
-			"readings":    readingsMap,
-			"total_power": totalPower,
-		})
-
-		wsMu.RLock()
-		clients := make([]*websocket.Conn, 0, len(wsClients))
-		for c := range wsClients {
-			clients = append(clients, c)
-		}
-		wsMu.RUnlock()
-
-		var dead []*websocket.Conn
-		for _, c := range clients {
-			if err := c.WriteMessage(websocket.TextMessage, msg); err != nil {
-				dead = append(dead, c)
-			}
-		}
-		if len(dead) > 0 {
-			wsMu.Lock()
-			for _, c := range dead {
-				delete(wsClients, c)
-				c.Close()
-			}
-			wsMu.Unlock()
-		}
-	}
-}
+// --- Config ---
 
 func loadOrInitConfig() {
 	data, err := os.ReadFile("config.json")
 	if err == nil {
-		if json.Unmarshal(data, &config) == nil && len(config.Sensors) > 0 {
+		if json.Unmarshal(data, &dashConfig) == nil && len(dashConfig.Sensors) > 0 {
 			return
 		}
 	}
 
-	// Default config with fake sensors + default tiles
-	fakePlugin, _ := plugin.Get("fake")
-	sensors, _ := fakePlugin.Discover()
+	// Auto-discover and create default config
+	discovered := plugin.DiscoverAll()
+	var allSensors []plugin.Sensor
+	seen := make(map[string]bool)
 
-	config = DashboardConfig{
-		Sensors:           sensors,
-		TotalPowerSensors: []string{"system_total_power"},
-		Tiles: []Tile{
-			{ID: "t1", Title: "System Power", Type: "gauge", Sensors: []string{"system_total_power"}, Position: TilePos{Row: 0, Col: 0, Width: 2, Height: 1}},
-			{ID: "t2", Title: "CPU", Type: "stat-card", Sensors: []string{"cpu_package_power", "cpu_package_temp", "cpu_load"}, Position: TilePos{Row: 0, Col: 2, Width: 1, Height: 1}},
-			{ID: "t3", Title: "GPU", Type: "stat-card", Sensors: []string{"gpu_temp", "gpu_utilization"}, Position: TilePos{Row: 0, Col: 3, Width: 1, Height: 1}},
-			{ID: "t4", Title: "Temperatures", Type: "multi-line", Sensors: []string{"cpu_package_temp", "gpu_temp", "ssd_temp"}, Position: TilePos{Row: 1, Col: 0, Width: 2, Height: 1}},
-			{ID: "t5", Title: "Power History", Type: "history", Sensors: []string{"system_total_power", "cpu_package_power"}, Position: TilePos{Row: 1, Col: 2, Width: 2, Height: 1}},
-			{ID: "t6", Title: "Energy Cost", Type: "cost-summary", Sensors: []string{"system_total_power"}, Position: TilePos{Row: 2, Col: 0, Width: 4, Height: 1}},
-		},
+	// Prefer real plugins over fake — add real ones first
+	for name, sensors := range discovered {
+		if name == "fake" {
+			continue
+		}
+		for _, s := range sensors {
+			if !seen[s.ID] {
+				seen[s.ID] = true
+				allSensors = append(allSensors, s)
+			}
+		}
+	}
+
+	// Only fall back to fake if no real sensors found
+	if len(allSensors) == 0 {
+		if fakeSensors, ok := discovered["fake"]; ok {
+			allSensors = fakeSensors
+		}
+	}
+
+	// Auto-pick total power sensor
+	var totalPower []string
+	for _, s := range allSensors {
+		if s.Type == "power" && (contains(s.ID, "total") || contains(s.Name, "Total")) {
+			totalPower = append(totalPower, s.ID)
+		}
+	}
+
+	dashConfig = DashboardConfig{
+		Sensors:           allSensors,
+		TotalPowerSensors: totalPower,
+		Tiles:             generateDefaultTiles(allSensors, totalPower),
 	}
 	saveConfig()
 }
 
+func generateDefaultTiles(sensors []plugin.Sensor, totalPower []string) []Tile {
+	var tiles []Tile
+	id := 1
+
+	if len(totalPower) > 0 {
+		tiles = append(tiles, Tile{
+			ID: fmt.Sprintf("t%d", id), Title: "System Power", Type: "gauge",
+			Sensors: totalPower, Position: TilePos{Row: 0, Col: 0, Width: 2, Height: 1},
+		})
+		id++
+	}
+
+	// Stat cards grouped by device
+	devices := map[string][]string{}
+	for _, s := range sensors {
+		devices[s.Device] = append(devices[s.Device], s.ID)
+	}
+	col := 2
+	for device, sensorIDs := range devices {
+		short := device
+		if len(short) > 15 {
+			parts := splitWords(short)
+			if len(parts) > 2 {
+				short = parts[0] + " " + parts[1]
+			}
+		}
+		tiles = append(tiles, Tile{
+			ID: fmt.Sprintf("t%d", id), Title: short, Type: "stat-card",
+			Sensors: sensorIDs, Position: TilePos{Row: 0, Col: col % 4, Width: 1, Height: 1},
+		})
+		id++
+		col++
+	}
+
+	// Temperature chart
+	var tempIDs []string
+	for _, s := range sensors {
+		if s.Type == "temperature" {
+			tempIDs = append(tempIDs, s.ID)
+		}
+	}
+	if len(tempIDs) > 0 {
+		tiles = append(tiles, Tile{
+			ID: fmt.Sprintf("t%d", id), Title: "Temperatures", Type: "multi-line",
+			Sensors: tempIDs, Position: TilePos{Row: 1, Col: 0, Width: 2, Height: 1},
+		})
+		id++
+	}
+
+	// Power history
+	var powerIDs []string
+	for _, s := range sensors {
+		if s.Type == "power" {
+			powerIDs = append(powerIDs, s.ID)
+		}
+	}
+	if len(powerIDs) > 0 {
+		tiles = append(tiles, Tile{
+			ID: fmt.Sprintf("t%d", id), Title: "Power History", Type: "history",
+			Sensors: powerIDs, Position: TilePos{Row: 1, Col: 2, Width: 2, Height: 1},
+		})
+		id++
+	}
+
+	// Cost summary
+	if len(totalPower) > 0 {
+		tiles = append(tiles, Tile{
+			ID: fmt.Sprintf("t%d", id), Title: "Energy Cost", Type: "cost-summary",
+			Sensors: totalPower, Position: TilePos{Row: 2, Col: 0, Width: 4, Height: 1},
+		})
+	}
+
+	return tiles
+}
+
 func saveConfig() {
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		log.Printf("Failed to marshal config: %v", err)
-		return
-	}
-	if err := os.WriteFile("config.json", data, 0o644); err != nil {
-		log.Printf("Failed to save config: %v", err)
-	}
+	data, _ := json.MarshalIndent(dashConfig, "", "  ")
+	os.WriteFile("config.json", data, 0o644)
 }
 
 func writeJSON(w http.ResponseWriter, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(data); err != nil {
-		log.Printf("JSON encode error: %v", err)
-	}
+	json.NewEncoder(w).Encode(data)
 }
 
-// Suppress unused import warning
-var _ = fmt.Sprintf
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsLower(s, substr))
+}
+
+func containsLower(s, sub string) bool {
+	sl := toLower(s)
+	subl := toLower(sub)
+	for i := 0; i <= len(sl)-len(subl); i++ {
+		if sl[i:i+len(subl)] == subl {
+			return true
+		}
+	}
+	return false
+}
+
+func toLower(s string) string {
+	b := make([]byte, len(s))
+	for i := range s {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b)
+}
+
+func splitWords(s string) []string {
+	var words []string
+	word := ""
+	for _, c := range s {
+		if c == ' ' || c == '-' || c == '_' {
+			if word != "" {
+				words = append(words, word)
+				word = ""
+			}
+		} else {
+			word += string(c)
+		}
+	}
+	if word != "" {
+		words = append(words, word)
+	}
+	return words
+}
